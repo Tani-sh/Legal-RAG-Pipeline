@@ -8,6 +8,7 @@ from . import RAG_bp, r
 from .models import RAGSchema, ChatSchema
 from .services import perform_legal_analysis, extract_text_from_upload
 from .llm_service import llm_chat
+from ..metrics import measure_latency, retrieval_latency, generation_latency, end_to_end_latency, query_count, error_count
 
 # === GLOBAL RATE LIMIT CONTROL ===
 MAX_CALLS_PER_MIN = 2
@@ -51,6 +52,7 @@ def update_user_cache(user_id, cache_data):
 @jwt_required()
 def analyze_document():
     """Hybrid endpoint: can analyze either uploaded PDF or pasted text."""
+    e2e_start = time.time()
     try:
         current_user_id = get_jwt_identity()
         user_cache = get_user_cache(current_user_id)
@@ -77,16 +79,19 @@ def analyze_document():
         # --- 2️⃣ Check Redis Cache ---
         if user_cache.get("document_text") == document_text and user_cache.get("analysis_result"):
             print("[Analyze] Returning cached analysis result.")
+            query_count.labels(query_type='analyze_cached').inc()
             return jsonify(user_cache["analysis_result"]), 200
 
         # --- 3️⃣ Apply rate limiting BEFORE LLM call ---
         wait_for_slot()
 
-        # --- 4️⃣ Perform legal analysis ---
-        analysis_result = perform_legal_analysis(
-            document_text=document_text,
-            user_id=current_user_id
-        )
+        # --- 4️⃣ Perform legal analysis with metrics ---
+        with measure_latency("analysis"):
+            analysis_result = perform_legal_analysis(
+                document_text=document_text,
+                user_id=current_user_id
+            )
+            generation_latency.observe(time.time() - e2e_start)
 
         if isinstance(analysis_result, str):
             try:
@@ -99,15 +104,26 @@ def analyze_document():
         user_cache["analysis_result"] = analysis_result
         update_user_cache(current_user_id, user_cache)
 
-        print("[Analyze] Completed successfully (cached).")
+        # Record end-to-end latency
+        e2e_duration = time.time() - e2e_start
+        end_to_end_latency.observe(e2e_duration)
+        query_count.labels(query_type='analyze').inc()
+
+        print(f"[Analyze] Completed successfully in {e2e_duration*1000:.1f}ms")
         return jsonify(analysis_result), 200
 
     except ValueError as e:
         print(f"[Analyze] ValueError: {e}")
+        error_count.labels(error_type='value_error').inc()
         return jsonify({"error": str(e)}), 400
     except Exception as e:
         print(f"[Analyze] UNEXPECTED ERROR:\n{e}")
+        error_count.labels(error_type='unexpected').inc()
         return jsonify({"error": "An internal error occurred during analysis."}), 500
+    finally:
+        # Always record e2e latency
+        e2e_duration = time.time() - e2e_start
+        end_to_end_latency.observe(e2e_duration)
 
 
 # --- FOLLOW-UP CHAT ENDPOINT ---
@@ -115,6 +131,7 @@ def analyze_document():
 @jwt_required()
 def chat_with_document():
     """Handles chat interactions after analysis."""
+    e2e_start = time.time()
     try:
         current_user_id = get_jwt_identity()
         data = request.get_json()
@@ -131,24 +148,37 @@ def chat_with_document():
         if user_cache.get("analysis_result"):
             doc_context = json.dumps(user_cache["analysis_result"])
 
-        # Call your LLM
-        ai_response_text = llm_chat(
-            history=chat_history,
-            user_document=doc_context
-        )
+        # Call your LLM with metrics
+        with measure_latency("chat_generation"):
+            ai_response_text = llm_chat(
+                history=chat_history,
+                user_document=doc_context
+            )
+            generation_latency.observe(time.time() - e2e_start)
 
         # Append to cached chat
         chat_history.append({"role": "model", "content": ai_response_text})
         user_cache["chat_history"] = chat_history
         update_user_cache(current_user_id, user_cache)
 
+        # Record metrics
+        e2e_duration = time.time() - e2e_start
+        end_to_end_latency.observe(e2e_duration)
+        query_count.labels(query_type='chat').inc()
+
+        print(f"[Chat] Completed in {e2e_duration*1000:.1f}ms")
         return jsonify({"role": "model", "content": ai_response_text}), 200
 
     except ValidationError as e:
+        error_count.labels(error_type='validation_error').inc()
         return jsonify({"error": "Invalid chat history", "details": e.errors()}), 422
     except Exception as e:
         print(f"[Chat] UNEXPECTED ERROR:\n{e}")
+        error_count.labels(error_type='unexpected').inc()
         return jsonify({"error": "An internal error occurred."}), 500
+    finally:
+        e2e_duration = time.time() - e2e_start
+        end_to_end_latency.observe(e2e_duration)
 
 @RAG_bp.route('/chat/history', methods=['GET'])
 @jwt_required()
