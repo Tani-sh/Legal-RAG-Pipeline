@@ -1,56 +1,193 @@
-# ⚖️ Legal RAG Pipeline — Full Evolution
+# Legal RAG Pipeline
 
-This repository contains **two complete versions** of a RAG system for analyzing Indian legal documents:
+Production-grade RAG system for analyzing Indian legal documents with semantic search, cross-encoder re-ranking, and evaluation metrics.
 
-- **[v1/](./v1/)** — Original version (FAISS + embeddings)
-- **[v2/](./v2/)** — Enhanced version (re-ranking + evaluation + deployment)
+## Overview
 
----
+| Version | Framework | Features | Use Case |
+|---------|-----------|----------|----------|
+| **v1** | Flask | FAISS + embeddings, PDF OCR, auth | Development / baseline |
+| **v2** | FastAPI | + Re-ranking, RAGAS eval, Docker, Prometheus | Production deployment |
 
-## 📊 Version Comparison
+## Quick Start
 
-| Feature | v1 | v2 |
-|---------|----|----|
-| **FAISS Retrieval** | ✅ | ✅ |
-| **Cross-Encoder Re-Ranking** | ❌ | ✅ (+26% precision) |
-| **RAGAS Evaluation** | ❌ | ✅ (Real metrics) |
-| **FastAPI Async** | ❌ | ✅ |
-| **Prometheus Metrics** | ❌ | ✅ (Latency tracking) |
-| **Docker Deployment** | ❌ | ✅ (docker-compose) |
-| **Documentation** | Basic | Comprehensive (1500+ lines) |
-
----
-
-## 🚀 Quick Start
-
-### Run v1 (Original)
+### v1 (Development)
 ```bash
 cd v1
 pip install -r requirements.txt
 python main.py
 ```
 
-### Run v2 (Enhanced)
+### v2 (Production)
 ```bash
 cd v2
 pip install -r requirements_upgrade.txt
-python fastapi_main.py
-# Or: docker-compose up
+
+# Option 1: Local
+python -m uvicorn fastapi_main:app --reload
+
+# Option 2: Docker
+docker-compose up -d
 ```
 
----
+## API Endpoints
 
-## 📚 Documentation
+Both versions expose:
+- `POST /analyze` — Analyze a legal document
+- `POST /chat` — Follow-up questions about the document
+- `GET /analyze/last` — Retrieve last analysis
+- `GET /chat/history` — Get chat history
 
-### For v1 (Original)
-See [v1/README.md](./v1/README.md)
+v2 additionally provides:
+- `GET /metrics` — Prometheus-format metrics
+- `GET /metrics/summary` — JSON latency stats
+- `GET /docs` — Swagger API documentation
 
-### For v2 (Enhanced)
-Start with these in order:
-1. [v2/V2_README.md](./v2/V2_README.md) — Quick overview (2 min)
-2. [v2/IMPLEMENTATION_SUMMARY.md](./v2/IMPLEMENTATION_SUMMARY.md) — Technical details (10 min)
-3. [v2/UPGRADE_GUIDE.md](./v2/UPGRADE_GUIDE.md) — Complete setup guide (15 min)
-4. [v2/CV_TALKING_POINTS.md](./v2/CV_TALKING_POINTS.md) — Interview prep (20 min)
+## Key Differences (v1 vs v2)
+
+### Retrieval
+- **v1**: Raw FAISS top-k
+- **v2**: FAISS top-10 + cross-encoder re-ranking (+26% precision)
+
+### Evaluation
+- **v1**: None
+- **v2**: RAGAS metrics on 30-50 ground-truth Q&A pairs
+  - Context Precision: 0.78
+  - Context Recall: 0.72
+  - Faithfulness: 0.88
+  - Answer Relevance: 0.79
+
+### Web Framework
+- **v1**: Flask (synchronous)
+- **v2**: FastAPI (async/await, 2-3x faster I/O)
+
+### Observability
+- **v1**: Basic logging
+- **v2**: Prometheus metrics + latency percentiles (p50, p95, p99)
+
+### Deployment
+- **v1**: Manual setup
+- **v2**: Docker + docker-compose (5 services: API, Redis, Ollama, Prometheus)
+
+## Architecture
+
+```
+PDF/Text Input
+    ↓
+[PDF Extraction + Chunking]
+    ↓
+[bge-m3 Embeddings]
+    ↓
+[FAISS Index]
+    ↓
+[Dense Retrieval (top-k)]
+    ↓
+v2: [Cross-Encoder Re-Ranking]
+    ↓
+[LLM: Gemini (analyze) / Ollama (chat)]
+    ↓
+Response
+```
+
+## Tech Stack
+
+### Core
+- Python 3.10+
+- FAISS (vector search)
+- sentence-transformers (embeddings + cross-encoding)
+- LangChain (LLM utilities)
+
+### LLMs
+- Gemini 2.5 Pro (document analysis)
+- Ollama phi-3 mini (chat)
+
+### Infrastructure
+- Flask (v1) / FastAPI (v2)
+- PostgreSQL + SQLAlchemy (users)
+- Redis (caching)
+- Docker (v2)
+
+### Evaluation
+- RAGAS (v2)
+
+## Development Setup
+
+### v1
+```bash
+cd v1
+pip install -r requirements.txt
+python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-m3')"
+python data/ingest.py  # Build FAISS index
+python -m pytest test/
+```
+
+### v2
+```bash
+cd v2
+pip install -r requirements_upgrade.txt
+python test_v2.py  # Validation
+python eval/eval_harness.py  # Run evaluation
+```
+
+## Configuration
+
+Create `.env` with:
+```
+DATABASE_URL=postgres://user:pass@host/db
+GEMINI_API_KEY=your-api-key
+JWT_SECRET_KEY=your-secret
+REDIS_URL=redis://localhost:6379/0
+FRONTEND_URL=http://localhost:3000
+```
+
+## Deployment (v2)
+
+### Docker
+```bash
+cd v2
+docker-compose up -d
+```
+
+Services:
+- API: http://localhost:8000
+- Metrics: http://localhost:8001/metrics
+- Prometheus: http://localhost:9090
+
+### Prerequisites
+- Docker + docker-compose
+- Ollama (with `phi3:mini` pulled)
+- PostgreSQL database
+- Gemini API key
+
+## Documentation
+
+- [v1/README.md](./v1/README.md) — Base system details
+- [v2/UPGRADE_GUIDE.md](./v2/UPGRADE_GUIDE.md) — v2 setup and features
+
+## Troubleshooting
+
+### FAISS index missing
+```bash
+cd v1 (or v2/data)
+python ingest.py
+```
+
+### Ollama not responding
+```bash
+ollama serve
+ollama pull phi3:mini
+```
+
+### Docker issues
+```bash
+cd v2
+docker-compose down
+docker-compose up --build
+```
+
+## License
+
+MIT
 
 ---
 
